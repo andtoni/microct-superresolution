@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "microct-superresolution: 3D Micro-CT Super-Resolution, Memory-Bounded Registration, and Topology-Aware Morphometry"
+authors:
+  - family-names: "Tonelli"
+    given-names: "Andrea"
+    orcid: "https://orcid.org/0000-0002-1601-4103"
+    affiliation: "Cardiovascular Research Unit, University of Cape Town"
+license: "MIT"
+repository-code: "https://github.com/andtoni/microct-superresolution"
+date-released: "2026-12-06"

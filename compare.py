@@ -149,13 +149,16 @@ def compare_modalities(df, ref="HR", tests=("SR",), metrics=None, margins=None):
             if a.size < 2:
                 continue
             margin, mode = margins.get(metric, DEFAULT_MARGIN)
-            if mode == "log":
-                la, lb = np.log10(np.clip(a, 1e-12, None)), np.log10(np.clip(b, 1e-12, None))
+            if mode == "log":                      # no clip floor (laser K ~1e-13 m2); K <= 0 has no log -> dropped
+                pos = (a > 0) & (b > 0); a, b = a[pos], b[pos]
+                if a.size < 2:
+                    continue
+                la, lb = np.log10(a), np.log10(b)
                 d = lb - la; eff_margin = margin
                 bias, lo, hi = _bland_altman(la, lb); ccc = _ccc(la, lb)
-            elif mode == "rel":
-                eff_margin = margin * float(np.mean(np.abs(a)))
-                d = b - a; bias, lo, hi = _bland_altman(a, b); ccc = _ccc(a, b)
+            elif mode == "rel":                    # per unit: test/ref - 1 within +-margin (not a pooled-mean margin)
+                eff_margin = margin
+                d = b / a - 1; bias, lo, hi = _bland_altman(np.zeros_like(d), d); ccc = _ccc(a, b)
             else:                                   # abs
                 eff_margin = margin; d = b - a
                 bias, lo, hi = _bland_altman(a, b); ccc = _ccc(a, b)

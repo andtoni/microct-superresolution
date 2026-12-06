@@ -50,7 +50,11 @@ def _taper(shape, overlap):
     return (wz[:, None, None] * wy[None, :, None] * wx[None, None, :]).astype(np.float32)
 
 
-def tiled_infer(net, vol, tile, overlap, device, use_amp):
+def tiled_infer(net, vol, tile, overlap, device, use_amp, batch=None):
+    """Overlapping-tile inference. Tiles are sent to the GPU in batches (P2_INFER_BATCH, default 1: batching measured no faster, 4 Nov 2026);
+    each tile's prediction and taper weight are identical to the one-tile-at-a-time version."""
+    import os
+    batch = batch or int(os.environ.get("P2_INFER_BATCH", "1"))
     D, H, W = vol.shape
     tile = [min(tile, D), min(tile, H), min(tile, W)]
     step = [max(1, t - overlap) for t in tile]
@@ -59,25 +63,26 @@ def tiled_infer(net, vol, tile, overlap, device, use_amp):
     zs = _starts(D, tile[0], step[0])
     ys = _starts(H, tile[1], step[1])
     xs = _starts(W, tile[2], step[2])
-    n = len(zs) * len(ys) * len(xs); done = 0
+    coords = [(z, y, x) for z in zs for y in ys for x in xs]
+    n = len(coords); done = 0
+    w = None
     net.eval()
-    for z in zs:
-        for y in ys:
-            for x in xs:
-                z1, y1, x1 = z + tile[0], y + tile[1], x + tile[2]
-                block = vol[z:z1, y:y1, x:x1]
-                t = torch.from_numpy(np.ascontiguousarray(block)[None, None]).to(device)
-                with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp):
-                    pred = net(t)
-                pred = pred[0, 0].float().cpu().numpy()
-                w = _taper(pred.shape, overlap)
-                out[z:z1, y:y1, x:x1] += pred * w
-                acc[z:z1, y:y1, x:x1] += w
-                done += 1
-                print(f"\r[infer] tile {done}/{n}", end="", flush=True)
+    for i in range(0, n, batch):
+        cs = coords[i:i + batch]
+        blk = np.stack([np.ascontiguousarray(vol[z:z + tile[0], y:y + tile[1], x:x + tile[2]]) for z, y, x in cs])
+        t = torch.from_numpy(blk[:, None]).to(device, non_blocking=True)
+        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp):
+            pred = net(t)
+        pred = pred[:, 0].float().cpu().numpy()
+        if w is None:
+            w = _taper(pred.shape[1:], overlap)
+        for (z, y, x), p in zip(cs, pred):
+            out[z:z + tile[0], y:y + tile[1], x:x + tile[2]] += p * w
+            acc[z:z + tile[0], y:y + tile[1], x:x + tile[2]] += w
+        done += len(cs)
+        print(f"\r[infer] tile {done}/{n}", end="", flush=True)
     print()
     return out / np.maximum(acc, 1e-6)
-
 
 def main():
     ap = argparse.ArgumentParser(description="Apply a trained SR3DNet to an LR volume (tiled).")

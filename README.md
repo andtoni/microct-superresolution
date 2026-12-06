@@ -1,67 +1,48 @@
-# Super-resolution and segmentation for micro-CT of porous scaffolds
+# microct-superresolution
 
 [![CI](https://github.com/andtoni/microct-superresolution/actions/workflows/ci.yml/badge.svg)](https://github.com/andtoni/microct-superresolution/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 
-Research code for a manuscript in preparation. It tests whether a fast, low-resolution micro-CT scan of
-a porous biomaterial scaffold can be computationally restored to the quality of a slow, high-resolution
-scan, well enough that the transport-relevant measurements made on it still hold.
+3D deep-learning super-resolution, memory-bounded volumetric registration, and downstream morphometry equivalence testing for laboratory micro-CT scans of porous vascular scaffolds.
 
-> **Public mirror.** This is a sanitised copy of a private research repository. A scripted export
-> regenerates it from the private source and removes secrets, personal data and infrastructure details.
-> Every update must pass a leak check (a private-string denylist and gitleaks over the full history)
-> before it is published. Development happens in the private repository, so this copy takes no pull
-> requests. Last synced 3 November 2026.
+Public sanitised mirror of a doctoral research workstream at the Cardiovascular Research Unit, University of Cape Town. Raw micro-CT volumes, trained weights, and unpublished quantitative results are excluded until manuscript submission.
 
-The manuscript, planning notes and data are not included, and commit messages are reduced to their
-subject lines. A lightweight CPU smoke test (`tests/test_smoke.py`) validates syntax, schemas and
-provenance utilities on synthetic inputs; full GPU training and evaluation have only been run on my own scans.
-
-Built with AI coding agents (Claude Code, Codex and Pi) that I direct.
-
-## Pipeline
+## Architecture
 
 ```mermaid
 flowchart LR
-  I["TXM Ingest"] --> R["Rigid Registration (SimpleITK)"]
-  R --> S["3D Residual Super-Resolution (PyTorch)"]
-  S --> G["3D U-Net & nnU-Net Segmentation"]
-  G --> M["Pore & Transport Morphometry"]
-  M --> P["Provenance & Schema Validation"]
+  A["Micro-CT Ingest"] --> B["ctalign: Memory-Bounded 3D FFT-NCC Registration"]
+  B --> C["3D SR Models: SR3DNet + 5 Baselines + Topology Losses"]
+  C --> D["3-Seed Tiled Ensemble Inference"]
+  D --> E["Shared nnU-Net v2 Segmentation"]
+  E --> F["Morphometry & Transport (PoreSpy, OpenPNM, TauFactor)"]
+  F --> G["Blinded TOST Equivalence (R / lme4)"]
 ```
 
-## What is here
+## Repository Layout
 
-| Stage | Files | What it does |
-|---|---|---|
-| Ingest | `txm_to_slices.py`, `tif_to_h5.py`, `inspect_volume.py` | Read Zeiss TXM reconstructions and convert volumes |
-| Registration | `register_volumes.py`, `align_pair.py`, `prep_pair.py`, `localize_hr.py`, `qc_alignment.py` | Rigidly align a low-resolution scan to its high-resolution pair (SimpleITK) and check the overlap |
-| Super-resolution | `sr_model.py`, `train_sr.py`, `train_sr_real.py`, `infer_sr.py` | A 3D residual network trained on simulated degradations or on real aligned pairs (PyTorch) |
-| Segmentation | `train_seg.py`, `segment.py`, `nnunet_baseline.py`, `run_nnunet_loao.py`, `eval_seg.py`, `seg_qc.py` | A 3D U-Net across fabrication routes, an nnU-Net ResEnc baseline with leave-one-architecture-out runs, and evaluation (Dice, IoU, surface distances, topology error) |
-| Morphometry | `morphometry.py`, `compare.py`, `compare_sr.py` | The same pore and transport metrics computed on high-resolution, super-resolved and interpolated volumes, so differences reflect the restoration and not the analysis |
-| Reproducibility | `Snakefile`, `provenance.py`, `runlog.py`, `mlflow_setup.py`, `validate_artifacts.py`, `schemas/` | A regeneration workflow, run logging, experiment tracking and schema-checked outputs |
+- `ctalign/`: 14-module memory-bounded 3D FFT-NCC registration package streaming 16-slice chunks under an RSS memory watchdog (`docs/ctalign.md`).
+- `models/`: `SR3DNet` (`sr_model.py`), five 3D comparator baselines (`sr_baselines.py`: `SRCNN3D`, `EDSR3D`, MONAI `BasicUNet`/`SwinUNETR`, 3D PatchGAN), and differentiable 3D topology losses (`topo_losses.py`: `porosity_loss`, `soft_cldice`, `soft_euler`, `granulometry`).
+- `pipeline/`: Measured-degradation pair synthesis (`fit_degradation.py`), training (`train_sr_v3.py`), 3-seed seam-blended ensemble inference (`sr_final.py`, `seam.py`, `infer_sr.py`), blinding (`blind.py`), and pore-network/transport comparison (`transport.py`, `pnm_compare.py`, `tau_blocks.py`, `lbm_batch.py`).
+- `stats/`: Pre-registered TOST equivalence and specimen-level bootstrap analysis (`stats_primary.R`).
+- `schemas/` & `tests/`: JSON manifest validation, atomic I/O, and synthetic CPU 3D forward/backward & margin unit tests.
+- `MODEL_CARD.md`: Full architecture, evaluation protocol, leakage controls, and limitations.
 
-## Setup
+## 60-Second CPU Verification
 
 ```bash
-uv sync
-uv run python check_gpu.py
+pip install --index-url https://download.pytorch.org/whl/cpu torch
+pip install numpy scipy pyyaml jsonschema pytest
+python tests/test_smoke.py
+pytest -v tests/test_models_cpu.py tests/test_compare_margins.py
 ```
 
-Training needs a CUDA GPU. Paths to data are passed on the command line or through the environment;
-see `paths.py`.
+## Design Tradeoffs & Limitations
 
-## Model Card
+- **Memory vs speed in 3D registration (`ctalign/`):** Naive full-volume FFT registration OOMed at 45 to 102 GB on 2000-cubed micro-CT volumes. Streaming 16-slice slabs with an explicit RSS watchdog cut peak RAM to 2.5 to 4.7 GiB at the cost of extra disk passes.
+- **Downstream physics over PSNR:** Standard L1/L2 losses can improve PSNR while closing narrow inter-pore throats. We pair edge-aware and differentiable topology losses (`soft_cldice`, `soft_euler`) with identical-model segmentation and blinded TOST equivalence on physical transport endpoints.
+- **Embargo boundary:** Trained checkpoints and raw scaffold volumes are held privately until publication; CI verifies model graphs, differentiable topology losses, schema contracts, and equivalence margin logic on synthetic CPU tensors.
 
-- **Architecture:** `SR3DNet` (`sr_model.py`), a 3D pre-upsampling residual channel-attention network (RCAN-lite) trained with Charbonnier fidelity plus 3D finite-difference gradient L1 loss, paired with a 3D U-Net and an nnU-Net ResEnc segmentation baseline.
-- **Intended use:** Computational restoration of fast, low-resolution micro-CT scans of porous polymeric biomaterial scaffolds for downstream 3D segmentation and pore-network transport morphometry.
-- **Evaluation metrics:** Image restoration fidelity (PSNR), segmentation overlap and boundary accuracy (Dice, IoU, surface distances, topology error), and downstream pore and transport metric equivalence across high-resolution, super-resolved and interpolated volumes.
-- **Known limitations:** Developed and tested only on paired scans from a single micro-CT workflow and polymeric scaffold cohort; generalisation to other materials, scanners or voxel scales is unverified. Training requires a CUDA GPU. Unpublished manuscript results are intentionally omitted from this public mirror.
+## Citation & Licence
 
-## Related
-
-The pore-network method these measurements build on is published and archived:
-[growth-tunnel-analysis](https://github.com/andtoni/growth-tunnel-analysis).
-
-## License
-
-MIT. See `LICENSE`.
+MIT Licence (`LICENSE`). Citation metadata is provided in `CITATION.cff`.
